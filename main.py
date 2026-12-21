@@ -4,6 +4,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import httpx
 
+from creator_guard import ROXON_CREATOR_SYSTEM_PROMPT, roxon_resolve_creator_reply
+
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
@@ -24,6 +26,7 @@ class ChatRequest(BaseModel):
     mode: str = "standard"
     model_id: str = "flash"
     messages: list = []
+    lang: str | None = None
 
 
 @app.get("/health")
@@ -39,12 +42,23 @@ def health():
 
 @app.post("/api/chat")
 async def chat(req: ChatRequest):
+    prompt = req.prompt or "Привет"
+
+    guarded_reply = roxon_resolve_creator_reply(prompt, req.lang)
+    if guarded_reply:
+        return {"reply": guarded_reply, "provider": "roxon-guard"}
+
     if GEMINI_API_KEY:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
         )
-        payload = {"contents": [{"parts": [{"text": req.prompt or "Привет"}]}]}
+        payload = {
+            "system_instruction": {
+                "parts": [{"text": ROXON_CREATOR_SYSTEM_PROMPT}]
+            },
+            "contents": [{"parts": [{"text": prompt}]}],
+        }
         async with httpx.AsyncClient(timeout=60) as client:
             r = await client.post(url, json=payload)
             if r.status_code == 200:
