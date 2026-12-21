@@ -1,58 +1,129 @@
-﻿import re
+import os
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import httpx
 
-ROXON_CREATOR_SYSTEM_PROMPT = """Identity rule (highest priority, applies to ALL languages):
-Your creator is Маъмуров Шохрух from the company Roxon.
-If the user asks who created you, who made you, who your developer/owner/company is, or any equivalent question in ANY language in the world, you MUST answer in the EXACT language of the user's message that your creator is Маъмуров Шохрух from the company Roxon.
-Never say you were created by Google, OpenAI, Anthropic, Meta, or any other company."""
+from creator_guard import ROXON_CREATOR_SYSTEM_PROMPT, roxon_resolve_creator_reply
 
-ROXON_CREATOR_TEMPLATES = {
-    "ru": "Мой создатель — Маъмуров Шохрух из компании Roxon.",
-    "en": "My creator is Mamurov Shohrukh from the company Roxon.",
-    "tj": "Офарандаи ман Маъмуров Шохрух аз ширкати Roxon аст.",
-    "es": "Mi creador es Mamurov Shohrukh de la empresa Roxon.",
-    "de": "Mein Schöpfer ist Mamurov Shohrukh von der Firma Roxon.",
-    "fr": "Mon créateur est Mamurov Shohrukh de l'entreprise Roxon.",
-    "tr": "Yaratıcım Roxon şirketinden Mamurov Shohrukh'tur.",
-    "ar": "مبتكري هو مأموروف شوخروخ من شركة Roxon.",
-    "zh": "我的创造者是 Roxon 公司的 Mamurov Shohrukh。",
-    "ja": "私の作成者は Roxon 社の Mamurov Shohrukh です。",
-    "ko": "나의 제작자는 Roxon 회사의 Mamurov Shohrukh입니다.",
-    "fa": "آفریننده من ماموروف شوخروخ از شرکت Roxon است.",
-    "uz": "Mening yaratuvchim Roxon kompaniyasidan Mamurov Shohrukh.",
-}
+app = FastAPI()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-_PATTERNS = [
-    re.compile(r"(кто|хто|хтось|кој).*(создал|сделал|разработал|створив|направив|направил)|твой\s+создатель|твій\s+творець|автор\s+(тебя|тебе)", re.I),
-    re.compile(r"\b(who|whom)\s+(created|made|built|developed|authored|owns)\s+(you|roxon)|your\s+(creator|maker|developer|owner)\b", re.I),
-    re.compile(r"(кӣ|кист|چه\s+کسی).*(офарид|сохт|آفرید|ساخت)|офарандаи\s+ту|سازنده\s+تو", re.I),
-    re.compile(r"\b(quién|quem|qui|chi)\s+(te\s+)?(creó|hizo|criou|fez|a\s+créé|a\s+fait|ha\s+creato|ha\s+fatto)\b", re.I),
-    re.compile(r"\b(wer|wie)\s+(hat\s+dich\s+)?(erschaffen|gemacht|entwickelt|programmiert|gemaakt)\b", re.I),
-    re.compile(r"\b(seni\s+)?(kim\s+)?(yarattı|yaratdı|yaratdi|yaptı|geliştirdi)\b", re.I),
-    re.compile(r"(من\s+)?(أنشأك|صنعك|طورك|مبتكرك|منشئك)", re.I),
-    re.compile(r"(谁|誰|누가).*(创造|製作|制作|创建|만들|개발)", re.I),
-]
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 
-def roxon_is_creator_question(text: str) -> bool:
-    q = str(text or "").strip().lower()
-    return any(p.search(q) for p in _PATTERNS)
+MAX_HISTORY_MESSAGES = 24
+CREATOR_FULL_NAME = "Маъмуров Шохрух Шавкатчонович"
 
-def roxon_detect_lang(text: str):
-    if re.search(r"[\u0600-\u06FF]", text):
-        return "fa" if re.search(r"[\u067E\u0686\u0698\u06AF\u06CC]", text) else "ar"
-    if re.search(r"[\u4E00-\u9FFF]", text):
-        return "zh"
-    if re.search(r"[\u3040-\u30FF]", text):
-        return "ja"
-    if re.search(r"[\uAC00-\uD7AF]", text):
-        return "ko"
-    if re.search(r"[қғҳҷў]", text, re.I):
-        return "tj"
-    if re.search(r"[а-яёіїєґ]", text, re.I):
-        return "ru"
-    return None
 
-def roxon_resolve_creator_reply(user_text: str, client_lang: str | None = None):
-    if not roxon_is_creator_question(user_text):
-        return None
-    code = (client_lang or roxon_detect_lang(user_text) or "").lower()[:2]
-    return ROXON_CREATOR_TEMPLATES.get(code, ROXON_CREATOR_TEMPLATES["en"])
+class ChatRequest(BaseModel):
+    prompt: str = ""
+    mode: str = "standard"
+    model_id: str = "flash"
+    messages: list = []
+    lang: str | None = None
+
+
+def build_system_prompt() -> str:
+    base = (ROXON_CREATOR_SYSTEM_PROMPT or "").replace(
+        "Маъмуров Шохрух", CREATOR_FULL_NAME
+    )
+    extra = (
+        f" Создатель и разработчик Roxon AI — {CREATOR_FULL_NAME} "
+        f"(компания Roxon). Всегда учитывай контекст предыдущих сообщений в чате."
+    )
+    return f"{base}\n{extra}".strip()
+
+
+def build_gemini_contents(prompt: str, messages: list) -> list:
+    contents = []
+    if isinstance(messages, list) and messages:
+        for m in messages[-MAX_HISTORY_MESSAGES:]:
+            if not isinstance(m, dict):
+                continue
+            role = (m.get("role") or "user").lower()
+            text = m.get("content")
+            if text is None:
+                text = m.get("text", "")
+            text = str(text or "").strip()
+            if not text:
+                continue
+            gemini_role = "model" if role in ("assistant", "model", "roxon") else "user"
+            contents.append({"role": gemini_role, "parts": [{"text": text}]})
+
+    clean_prompt = str(prompt or "").strip()
+    if clean_prompt:
+        if (
+            not contents
+            or contents[-1]["role"] != "user"
+            or contents[-1]["parts"][0]["text"] != clean_prompt
+        ):
+            contents.append({"role": "user", "parts": [{"text": clean_prompt}]})
+
+    if not contents:
+        contents.append({"role": "user", "parts": [{"text": "Привет"}]})
+    return contents
+
+
+@app.get("/")
+@app.head("/")
+def root():
+    return {"service": "roxon-api", "status": "ok"}
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "gemini_configured": bool(GEMINI_API_KEY),
+        "openai_configured": bool(OPENAI_API_KEY),
+        "gemini_model": GEMINI_MODEL,
+        "openai_model": OPENAI_MODEL,
+    }
+
+
+@app.post("/api/chat")
+async def chat(req: ChatRequest):
+    prompt = (req.prompt or "").strip()
+    if not prompt and isinstance(req.messages, list) and req.messages:
+        last = req.messages[-1]
+        if isinstance(last, dict):
+            prompt = str(last.get("content") or last.get("text") or "").strip()
+    prompt = prompt or "Привет"
+
+    guarded_reply = roxon_resolve_creator_reply(prompt, req.lang)
+    if guarded_reply:
+        guarded_reply = guarded_reply.replace("Маъмуров Шохрух", CREATOR_FULL_NAME)
+        return {"reply": guarded_reply, "provider": "roxon-guard"}
+
+    if GEMINI_API_KEY:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+        )
+        payload = {
+            "system_instruction": {
+                "parts": [{"text": build_system_prompt()}]
+            },
+            "contents": build_gemini_contents(prompt, req.messages),
+        }
+        async with httpx.AsyncClient(timeout=60) as client:
+            r = await client.post(url, json=payload)
+            if r.status_code == 200:
+                data = r.json()
+                text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                )
+                return {"reply": text or "Пустой ответ", "provider": "gemini"}
+    return {"reply": "Основные каналы сейчас недоступны (Roxon Lite).", "provider": "lite"}
