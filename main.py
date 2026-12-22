@@ -16,10 +16,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 
 MAX_HISTORY_MESSAGES = 20
 CREATOR_FULL_NAME = "Маъмуров Шохрух Шавкатчонович"
@@ -96,6 +96,7 @@ def build_gemini_contents(history: list[dict]) -> list[dict]:
 
 async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str | None:
     if not GEMINI_API_KEY:
+        print("[gemini] missing GEMINI_API_KEY")
         return None
     url = (
         f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
@@ -110,7 +111,8 @@ async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str
         for attempt in range(len(delays) + 1):
             try:
                 r = await client.post(url, json=payload)
-            except httpx.HTTPError:
+            except httpx.HTTPError as exc:
+                print(f"[gemini] net_err attempt={attempt}: {exc!r}")
                 if attempt == len(delays):
                     return None
                 await asyncio.sleep(delays[attempt])
@@ -125,6 +127,8 @@ async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str
                     .get("text", "")
                 )
                 return text or "Пустой ответ"
+
+            print(f"[gemini] status={r.status_code} attempt={attempt} body={r.text[:300]}")
             if r.status_code not in (429, 500, 502, 503, 504) or attempt == len(delays):
                 return None
             await asyncio.sleep(delays[attempt])
@@ -133,6 +137,7 @@ async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str
 
 async def call_openai_fallback(system_prompt: str, history: list[dict]) -> str | None:
     if not OPENAI_API_KEY:
+        print("[openai] missing OPENAI_API_KEY")
         return None
     url = "[https://api.openai.com/v1/chat/completions](https://api.openai.com/v1/chat/completions)"
     headers = {
@@ -146,7 +151,8 @@ async def call_openai_fallback(system_prompt: str, history: list[dict]) -> str |
     async with httpx.AsyncClient(timeout=60) as client:
         try:
             r = await client.post(url, headers=headers, json=payload)
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            print(f"[openai] net_err: {exc!r}")
             return None
         if r.status_code == 200:
             data = r.json()
@@ -156,6 +162,7 @@ async def call_openai_fallback(system_prompt: str, history: list[dict]) -> str |
                 .get("content", "")
             )
             return text or "Пустой ответ"
+        print(f"[openai] status={r.status_code} body={r.text[:300]}")
     return None
 
 
