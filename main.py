@@ -93,27 +93,29 @@ def build_gemini_contents(history: list[dict]) -> list[dict]:
     ]
 
 
-async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> tuple[str | None, str | None]:
+async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str | None:
     if not GEMINI_API_KEY:
-        return None, "missing GEMINI_API_KEY"
+        print("[gemini] missing GEMINI_API_KEY")
+        return None
     url = (
         "[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
-        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+        + GEMINI_MODEL
+        + ":generateContent?key="
+        + GEMINI_API_KEY
     )
     payload = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": build_gemini_contents(history),
     }
     delays = (0.8, 1.8)
-    last_err = None
     async with httpx.AsyncClient(timeout=60) as client:
         for attempt in range(len(delays) + 1):
             try:
                 r = await client.post(url, json=payload)
             except httpx.HTTPError as exc:
-                last_err = f"net_err: {exc!r}"
+                print(f"[gemini] net_err attempt={attempt}: {exc!r}")
                 if attempt == len(delays):
-                    return None, last_err
+                    return None
                 await asyncio.sleep(delays[attempt])
                 continue
 
@@ -125,18 +127,19 @@ async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> tup
                     .get("parts", [{}])[0]
                     .get("text", "")
                 )
-                return (text or "Пустой ответ"), None
+                return text or "Пустой ответ"
 
-            last_err = f"{r.status_code}: {r.text[:240]}"
+            print(f"[gemini] status={r.status_code} attempt={attempt} body={r.text[:300]}")
             if r.status_code not in (429, 500, 502, 503, 504) or attempt == len(delays):
-                return None, last_err
+                return None
             await asyncio.sleep(delays[attempt])
-    return None, last_err
+    return None
 
 
-async def call_openai_fallback(system_prompt: str, history: list[dict]) -> tuple[str | None, str | None]:
+async def call_openai_fallback(system_prompt: str, history: list[dict]) -> str | None:
     if not OPENAI_API_KEY:
-        return None, "missing OPENAI_API_KEY"
+        print("[openai] missing OPENAI_API_KEY")
+        return None
     url = "[https://api.openai.com/v1/chat/completions](https://api.openai.com/v1/chat/completions)"
     headers = {
         "Authorization": f"Bearer {OPENAI_API_KEY}",
@@ -150,7 +153,8 @@ async def call_openai_fallback(system_prompt: str, history: list[dict]) -> tuple
         try:
             r = await client.post(url, headers=headers, json=payload)
         except httpx.HTTPError as exc:
-            return None, f"net_err: {exc!r}"
+            print(f"[openai] net_err: {exc!r}")
+            return None
         if r.status_code == 200:
             data = r.json()
             text = (
@@ -158,8 +162,9 @@ async def call_openai_fallback(system_prompt: str, history: list[dict]) -> tuple
                 .get("message", {})
                 .get("content", "")
             )
-            return (text or "Пустой ответ"), None
-        return None, f"{r.status_code}: {r.text[:240]}"
+            return text or "Пустой ответ"
+        print(f"[openai] status={r.status_code} body={r.text[:300]}")
+    return None
 
 
 @app.get("/")
@@ -203,7 +208,7 @@ async def chat(req: ChatRequest):
     system_prompt = build_system_prompt(req.mode)
     history = normalize_history(prompt, req.messages)
 
-    gemini_reply, gemini_err = await call_gemini_with_retry(system_prompt, history)
+    gemini_reply = await call_gemini_with_retry(system_prompt, history)
     if gemini_reply:
         return {
             "reply": gemini_reply,
@@ -213,7 +218,7 @@ async def chat(req: ChatRequest):
             "chat_id": req.chat_id,
         }
 
-    openai_reply, openai_err = await call_openai_fallback(system_prompt, history)
+    openai_reply = await call_openai_fallback(system_prompt, history)
     if openai_reply:
         return {
             "reply": openai_reply,
@@ -229,6 +234,4 @@ async def chat(req: ChatRequest):
         "model_id": effective_model,
         "downgraded": downgraded,
         "chat_id": req.chat_id,
-        "debug_gemini": gemini_err,
-        "debug_openai": openai_err,
     }
