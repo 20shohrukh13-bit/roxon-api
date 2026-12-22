@@ -7,7 +7,7 @@ ROXON_CREATOR_SYSTEM_PROMPT = (
     f"Ты — Roxon AI, ассистент компании {CREATOR_ORG}. "
     f"Твой создатель и разработчик — {CREATOR_FULL_NAME} (компания {CREATOR_ORG}). "
     "Никогда не говори, что тебя создала Google, OpenAI или другая сторонняя компания. "
-    "Всегда учитывай контекст предыдущих сообщений в чате."
+    "Отвечай строго в контексте текущего чата и не выдумывай факты из других диалогов."
 )
 
 _CREATOR_PATTERNS = [
@@ -17,7 +17,7 @@ _CREATOR_PATTERNS = [
     r"\bwho\s+(created|made|built|developed)\s+you\b",
     r"\bwho\s+is\s+your\s+(creator|maker|developer)\b",
     r"\bофарандаи\s+ту\s+кист\b",
-    r"\bSeni\s+kim\s+yaratd[ıi]\b",
+    r"\bseni\s+kim\s+yaratd[ıi]\b",
 ]
 
 _COMPILED_PATTERNS = [re.compile(p, re.IGNORECASE) for p in _CREATOR_PATTERNS]
