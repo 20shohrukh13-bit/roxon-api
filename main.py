@@ -25,24 +25,37 @@ MAX_HISTORY_MESSAGES = 20
 CREATOR_FULL_NAME = "Маъмуров Шохрух Шавкатчонович"
 LITE_FALLBACK_TEXT = "Основные каналы сейчас недоступны (Roxon Lite)."
 
+FREE_MODELS = {"flash", "lite"}
+
 
 class ChatRequest(BaseModel):
     prompt: str = ""
     mode: str = "standard"
     model_id: str = "flash"
+    plan: str = "free"
+    chat_id: str | None = None
     messages: list = []
     lang: str | None = None
 
 
-def build_system_prompt() -> str:
+def resolve_effective_model(model_id: str, plan: str) -> tuple[str, bool]:
+    requested = (model_id or "flash").strip().lower()
+    tier = (plan or "free").strip().lower()
+    if tier == "free" and requested not in FREE_MODELS:
+        return "flash", True
+    return requested, False
+
+
+def build_system_prompt(mode: str) -> str:
+    mode_hint = {
+        "code": "Пиши чистый, рабочий код в блоках с указанием языка (например, ```html).",
+        "deep": "Отвечай развёрнуто, структурированно и по шагам.",
+        "best": "Давай максимально точный и качественный ответ без воды.",
+    }.get((mode or "standard").strip().lower(), "")
     base = (ROXON_CREATOR_SYSTEM_PROMPT or "").replace(
         "Маъмуров Шохрух", CREATOR_FULL_NAME
     )
-    extra = (
-        f" Создатель и разработчик Roxon AI — {CREATOR_FULL_NAME} "
-        f"(компания Roxon). Всегда учитывай контекст предыдущих сообщений в чате."
-    )
-    return f"{base}\n{extra}".strip()
+    return f"{base}\n{mode_hint}".strip()
 
 
 def normalize_history(prompt: str, messages: list) -> list[dict]:
@@ -72,18 +85,20 @@ def normalize_history(prompt: str, messages: list) -> list[dict]:
 
 
 def build_gemini_contents(history: list[dict]) -> list[dict]:
-    contents = []
-    for m in history:
-        gemini_role = "model" if m["role"] == "assistant" else "user"
-        contents.append({"role": gemini_role, "parts": [{"text": m["content"]}]})
-    return contents
+    return [
+        {
+            "role": "model" if m["role"] == "assistant" else "user",
+            "parts": [{"text": m["content"]}],
+        }
+        for m in history
+    ]
 
 
 async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str | None:
     if not GEMINI_API_KEY:
         return None
     url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
         f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {
@@ -93,7 +108,14 @@ async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str
     delays = (0.8, 1.8)
     async with httpx.AsyncClient(timeout=60) as client:
         for attempt in range(len(delays) + 1):
-            r = await client.post(url, json=payload)
+            try:
+                r = await client.post(url, json=payload)
+            except httpx.HTTPError:
+                if attempt == len(delays):
+                    return None
+                await asyncio.sleep(delays[attempt])
+                continue
+
             if r.status_code == 200:
                 data = r.json()
                 text = (
@@ -112,7 +134,7 @@ async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str
 async def call_openai_fallback(system_prompt: str, history: list[dict]) -> str | None:
     if not OPENAI_API_KEY:
         return None
-    url = "https://api.openai.com/v1/chat/completions"
+    url = "[https://api.openai.com/v1/chat/completions](https://api.openai.com/v1/chat/completions)"
     headers = {
         "Authorization": f"Bearer {OPENAI_API_KEY}",
         "Content-Type": "application/json",
@@ -122,7 +144,10 @@ async def call_openai_fallback(system_prompt: str, history: list[dict]) -> str |
         "messages": [{"role": "system", "content": system_prompt}, *history],
     }
     async with httpx.AsyncClient(timeout=60) as client:
-        r = await client.post(url, headers=headers, json=payload)
+        try:
+            r = await client.post(url, headers=headers, json=payload)
+        except httpx.HTTPError:
+            return None
         if r.status_code == 200:
             data = r.json()
             text = (
@@ -160,20 +185,45 @@ async def chat(req: ChatRequest):
             prompt = str(last.get("content") or last.get("text") or "").strip()
     prompt = prompt or "Привет"
 
+    effective_model, downgraded = resolve_effective_model(req.model_id, req.plan)
+
     guarded_reply = roxon_resolve_creator_reply(prompt, req.lang)
     if guarded_reply:
-        guarded_reply = guarded_reply.replace("Маъмуров Шохрух", CREATOR_FULL_NAME)
-        return {"reply": guarded_reply, "provider": "roxon-guard"}
+        return {
+            "reply": guarded_reply,
+            "provider": "roxon-guard",
+            "model_id": effective_model,
+            "downgraded": downgraded,
+            "chat_id": req.chat_id,
+        }
 
-    system_prompt = build_system_prompt()
+    system_prompt = build_system_prompt(req.mode)
     history = normalize_history(prompt, req.messages)
 
     gemini_reply = await call_gemini_with_retry(system_prompt, history)
     if gemini_reply:
-        return {"reply": gemini_reply, "provider": "gemini"}
+        return {
+            "reply": gemini_reply,
+            "provider": "gemini",
+            "model_id": effective_model,
+            "downgraded": downgraded,
+            "chat_id": req.chat_id,
+        }
 
     openai_reply = await call_openai_fallback(system_prompt, history)
     if openai_reply:
-        return {"reply": openai_reply, "provider": "openai"}
+        return {
+            "reply": openai_reply,
+            "provider": "openai",
+            "model_id": effective_model,
+            "downgraded": downgraded,
+            "chat_id": req.chat_id,
+        }
 
-    return {"reply": LITE_FALLBACK_TEXT, "provider": "lite"}
+    return {
+        "reply": LITE_FALLBACK_TEXT,
+        "provider": "lite",
+        "model_id": effective_model,
+        "downgraded": downgraded,
+        "chat_id": req.chat_id,
+    }
