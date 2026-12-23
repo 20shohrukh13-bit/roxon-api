@@ -98,10 +98,8 @@ async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str
         print("[gemini] missing GEMINI_API_KEY")
         return None
     url = (
-        "[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
-        + GEMINI_MODEL
-        + ":generateContent?key="
-        + GEMINI_API_KEY
+        f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
+        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
