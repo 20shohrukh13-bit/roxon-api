@@ -98,7 +98,7 @@ async def call_gemini_with_retry(system_prompt: str, history: list[dict]) -> str
         print("[gemini] missing GEMINI_API_KEY")
         return None
     url = (
-        f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {
@@ -138,7 +138,7 @@ async def call_openai_fallback(system_prompt: str, history: list[dict]) -> str |
     if not OPENAI_API_KEY:
         print("[openai] missing OPENAI_API_KEY")
         return None
-    url = "[https://api.openai.com/v1/chat/completions](https://api.openai.com/v1/chat/completions)"
+    url = "https://api.openai.com/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {OPENAI_API_KEY}",
         "Content-Type": "application/json",
