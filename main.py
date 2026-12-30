@@ -506,6 +506,32 @@ def health():
     }
 
 
+tools_check: asyncio.Task | None = None
+
+
+async def run_tools_check() -> dict:
+    question = "Какая сегодня погода в Душанбе?"
+    drawing = "Логотип кофейни: чашка и горы, минимализм, два цвета"
+    (history, sources), image = await asyncio.gather(
+        free_search(question, [{"role": "user", "content": question}]), free_image(drawing, []),
+    )
+    edited = await free_image("Сделай фон тёмно-зелёным", image.images) if image else None
+    return {
+        "search": [x["url"] for x in sources],
+        "image": image.images[0] if image else None,
+        "edited_image": edited.images[0] if edited else None,
+    }
+
+
+@app.get("/health/tools")
+async def health_tools():
+    """Настоящая проверка поиска и картинок. Один раз за запуск сервера, чтобы её нельзя было использовать для траты лимита."""
+    global tools_check
+    if tools_check is None:
+        tools_check = asyncio.create_task(run_tools_check())
+    return await asyncio.shield(tools_check)
+
+
 def require_account(caller: Caller) -> None:
     if caller.plan.id == "guest":
         raise api_error(401, "sign_in", "Войдите в аккаунт, чтобы писать в чат.")
