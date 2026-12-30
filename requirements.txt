@@ -1,4 +1,7 @@
+anthropic>=2.25,<3
 fastapi
 uvicorn
 httpx
 python-dotenv
+google-auth
+cryptography
