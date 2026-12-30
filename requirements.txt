@@ -5,3 +5,4 @@ httpx
 python-dotenv
 google-auth
 cryptography
+pillow
