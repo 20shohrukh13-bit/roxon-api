@@ -17,6 +17,10 @@ MAX_INPUT_SIDE = 511  # модель принимает фото меньше 51
 MAX_INPUT_IMAGES = 4
 
 
+class Refused(Exception):
+    """Картинку остановил фильтр безопасности."""
+
+
 def search_ready() -> bool:
     return bool(TAVILY_API_KEY)
 
@@ -65,7 +69,7 @@ def shrink(data: str) -> bytes:
 
 
 async def draw(prompt: str, photos: list[bytes]) -> dict | None:
-    """Возвращает {"mime", "data"} или None."""
+    """Возвращает {"mime", "data"} или None. Refused: сервис отклонил запрос."""
     if not images_ready():
         return None
     # Файлы и поля отправляются одной формой, даже если фото нет
@@ -77,6 +81,8 @@ async def draw(prompt: str, photos: list[bytes]) -> dict | None:
             r = await client.post(url, headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}"}, files=form)
         if r.status_code != 200:
             print(f"[cloudflare] status={r.status_code} body={r.text[:300]}")
+            if r.status_code == 400 and "flagged" in r.text:
+                raise Refused
             return None
         body = r.json()
         data = (body.get("result") or body).get("image")

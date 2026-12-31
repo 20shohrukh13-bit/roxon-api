@@ -71,10 +71,12 @@ VOICE_MODEL = model_env("GEMINI_MODEL_VOICE", "gemini-3.8-flash-lite-tts")
 VOICE_NAME = model_env("GEMINI_VOICE", "Kore")
 CLAUDE_MODEL = model_env("CLAUDE_MODEL", "claude-opus-5-6")
 
+# На бесплатном ключе 3.8 Flash часто не отвечает, 3 Flash отвечает за секунды. С платным ключом
+# поставьте GEMINI_MODEL_PRO=gemini-3.8-flash.
 # Модель сайта: (модель поставщика, как назвать её пользователю)
 MODELS = {
     "flash": (GEMINI_MODEL, "Gemini от Google"),
-    "pro": (model_env("GEMINI_MODEL_PRO", "gemini-3.8-flash"), "Gemini от Google"),
+    "pro": (model_env("GEMINI_MODEL_PRO", "gemini-3-flash-preview"), "Gemini от Google"),
     "neon": (model_env("GEMINI_MODEL_NEON", "gemini-4-neon"), "Gemini 4 Neon от Google"),
     "carbon": (model_env("GEMINI_MODEL_CARBON", "gemini-4-carbon"), "Gemini 4 Carbon от Google"),
     "claude": (CLAUDE_MODEL, "Claude от Anthropic"),
@@ -106,6 +108,9 @@ TOOL_NAMES = {
 TOOL_HINTS = {
     "python": "Все расчёты делай в Python. График или диаграмму всегда строй через matplotlib и показывай картинкой, "
               "а не символами. Подписи на графике пиши на языке пользователя.",
+    "video": "К последнему сообщению приложено видео. Посмотри его и отвечай по нему: начни с одного предложения о том, "
+             "что в видео на самом деле показано и сказано. Не путай его с прежними темами чата. Если видео не открылось, "
+             "так и скажи и ничего не придумывай. Если просят оценить ролик, назови его сильные и слабые места и что поменять.",
     "search": "Сначала найди свежие сведения в интернете и отвечай по ним.",
 }
 
@@ -405,7 +410,11 @@ async def free_image(prompt: str, pictures: list) -> Answer | None:
         "Текст, который должен быть на картинке, оставь на исходном языке в кавычках. Верни только перевод.",
         config=thinking(""), timeout=20,
     )
-    image = await free_tools.draw(task.text if task and task.text else prompt, photos)
+    try:
+        image = await free_tools.draw(task.text if task and task.text else prompt, photos)
+    except free_tools.Refused:
+        raise api_error(422, "image_refused", "Сервис картинок отклонил этот запрос по своим правилам безопасности. "
+                        "Сообщение не списано с лимита. Опишите картинку по-другому.")
     return Answer(images=[image]) if image else None
 
 
@@ -627,13 +636,17 @@ async def chat(req: ChatRequest, caller: Caller = Depends(get_caller)):
                 return respond(answer, "gemini", "image")
         elif tool == "video":
             clip = {"type": "video", "uri": f"https://www.youtube.com/watch?v={video.group(1)}"}
-            answer = await call_gemini(
-                GEMINI_MODEL, gemini_steps(history, [*media, clip]),
-                build_system_prompt("flash", req.mode, caller.plan.id), config=thinking(req.mode), timeout=100,
-            )
-            if answer:
-                done = True
-                return respond(answer, "gemini", "flash")
+            for model_id in ("pro", "flash"):
+                if not take_model(model_id, caller):
+                    continue
+                answer = await call_gemini(
+                    MODELS[model_id][0], gemini_steps(history, [*media, clip]),
+                    build_system_prompt(model_id, req.mode, caller.plan.id, tool), config=thinking(req.mode), timeout=50,
+                )
+                if answer and answer.text:
+                    done = True
+                    return respond(answer, "gemini", model_id)
+                limiter.refund_feature(caller, f"model_{model_id}")
         if tool in ("build", "image", "video"):
             raise api_error(503, "tool_unavailable", f"«{TOOL_NAMES[tool]}» сейчас не отвечает. Сообщение не списано с лимита.")
 
